@@ -240,7 +240,9 @@ GAME_HTML = r"""
 
   // ---------- Estado ----------
   let snake, dir, queue, pending, score, fruit, state, interval, acc, last = 0;
-  let prevTail = null, tailMoved = false, ghost = null;   // usados na animação entre passos
+  let headFrom = null, tailFrom = null, ghost = null;     // usados na animação entre passos
+  // Fração do passo a partir da qual uma virada é aplicada na hora (menor = mais responsivo)
+  const EARLY = 0.35;
   let colorIdx = 0, eaten = {}, best = 0;
   try { best = parseInt(localStorage.getItem(BEST_KEY) || "0", 10) || 0; } catch (e) {}
 
@@ -260,7 +262,9 @@ GAME_HTML = r"""
     state = "idle";              // parada até receber comando
     interval = CFG.interval_start;
     acc = 0;
-    prevTail = null; tailMoved = false; ghost = null;
+    headFrom = {x: CFG.start.x, y: CFG.start.y};
+    tailFrom = {x: CFG.start.x, y: CFG.start.y};
+    ghost = null;
     placeFruit(null);
     overlay.hidden = true;
     updateHud();
@@ -318,7 +322,8 @@ GAME_HTML = r"""
     overlay.hidden = false;
   }
 
-  function step(){
+  // a = progresso (0..1) do passo atual no momento em que o próximo é executado
+  function step(a){
     if (queue.length) dir = queue.shift();
     const head = snake[0];
     const nx = head.x + dir.x, ny = head.y + dir.y;
@@ -334,7 +339,10 @@ GAME_HTML = r"""
     if (body.some(s => s.x === nx && s.y === ny))
       return gameOver("Você mordeu o próprio corpo!");
 
-    const oldTail = {x: snake[snake.length - 1].x, y: snake[snake.length - 1].y};
+    // guarda onde cabeça e cauda estão DESENHADAS agora, para a animação continuar sem saltos
+    const L = snake[snake.length - 1], H0 = snake[0];
+    tailFrom = {x: L.x + (tailFrom.x - L.x) * (1 - a), y: L.y + (tailFrom.y - L.y) * (1 - a)};
+    headFrom = {x: headFrom.x + (H0.x - headFrom.x) * a, y: headFrom.y + (H0.y - headFrom.y) * a};
     snake.unshift({x: nx, y: ny});
 
     if (willEat) {
@@ -344,8 +352,7 @@ GAME_HTML = r"""
       pending += 1;
       interval = Math.max(CFG.interval_min, CFG.interval_start - CFG.interval_step * score);
     }
-    if (pending > 0) { pending--; tailMoved = false; }
-    else { snake.pop(); tailMoved = true; prevTail = oldTail; }
+    if (pending > 0) pending--; else snake.pop();
 
     if (willEat && !placeFruit(fruit.nome)) {
       updateHud();
@@ -418,11 +425,10 @@ GAME_HTML = r"""
     const cen = s => ({x: (s.x + 0.5) * cell, y: (s.y + 0.5) * cell});
     const pts = snake.map(cen);
     if (pts.length > 1) {
-      pts[0] = {x: pts[1].x + (pts[0].x - pts[1].x) * al, y: pts[1].y + (pts[0].y - pts[1].y) * al};
-      if (tailMoved && prevTail) {
-        const e = pts[pts.length - 1], o = cen(prevTail);
-        pts.push({x: e.x + (o.x - e.x) * (1 - al), y: e.y + (o.y - e.y) * (1 - al)});
-      }
+      const hf = cen(headFrom), tf = cen(tailFrom);
+      pts[0] = {x: hf.x + (pts[0].x - hf.x) * al, y: hf.y + (pts[0].y - hf.y) * al};
+      const e = pts[pts.length - 1];
+      pts.push({x: e.x + (tf.x - e.x) * (1 - al), y: e.y + (tf.y - e.y) * (1 - al)});
       // caminho com curvas suaves nas esquinas
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
@@ -471,7 +477,14 @@ GAME_HTML = r"""
     last = ts;
     if (state === "playing") {
       acc += dt;
-      while (acc >= interval && state === "playing") { acc -= interval; step(); }
+      // passos normais, no ritmo da velocidade atual
+      while (acc >= interval && state === "playing") { acc -= interval; step(1); }
+      // virada pedida: não espera o fim do passo, aplica assim que passa de EARLY
+      if (state === "playing" && queue.length && acc >= interval * EARLY) {
+        const a = acc / interval;
+        acc = 0;
+        step(a);
+      }
     }
     draw(ts);
     requestAnimationFrame(frame);
