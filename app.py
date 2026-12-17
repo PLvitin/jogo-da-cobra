@@ -74,8 +74,8 @@ START_POS = {"x": 5, "y": 7}  # casa livre onde a cobrinha nasce
 assert MAZE[START_POS["y"]][START_POS["x"]] == "."
 
 # Velocidade: começa devagar e acelera a cada fruta comida
-INTERVAL_START_MS = 220
-INTERVAL_STEP_MS = 7
+INTERVAL_START_MS = 200
+INTERVAL_STEP_MS = 6
 INTERVAL_MIN_MS = 70
 
 df_frutas = pd.DataFrame(
@@ -240,6 +240,7 @@ GAME_HTML = r"""
 
   // ---------- Estado ----------
   let snake, dir, queue, pending, score, fruit, state, interval, acc, last = 0;
+  let prevTail = null, tailMoved = false, ghost = null;   // usados na animação entre passos
   let colorIdx = 0, eaten = {}, best = 0;
   try { best = parseInt(localStorage.getItem(BEST_KEY) || "0", 10) || 0; } catch (e) {}
 
@@ -259,6 +260,7 @@ GAME_HTML = r"""
     state = "idle";              // parada até receber comando
     interval = CFG.interval_start;
     acc = 0;
+    prevTail = null; tailMoved = false; ghost = null;
     placeFruit(null);
     overlay.hidden = true;
     updateHud();
@@ -332,15 +334,18 @@ GAME_HTML = r"""
     if (body.some(s => s.x === nx && s.y === ny))
       return gameOver("Você mordeu o próprio corpo!");
 
+    const oldTail = {x: snake[snake.length - 1].x, y: snake[snake.length - 1].y};
     snake.unshift({x: nx, y: ny});
 
     if (willEat) {
+      ghost = {x: fruit.x, y: fruit.y, emoji: fruit.emoji, cor: fruit.cor};
       score += 1;
       eaten[fruit.nome] = (eaten[fruit.nome] || 0) + 1;
       pending += 1;
       interval = Math.max(CFG.interval_min, CFG.interval_start - CFG.interval_step * score);
     }
-    if (pending > 0) pending--; else snake.pop();
+    if (pending > 0) { pending--; tailMoved = false; }
+    else { snake.pop(); tailMoved = true; prevTail = oldTail; }
 
     if (willEat && !placeFruit(fruit.nome)) {
       updateHud();
@@ -362,6 +367,9 @@ GAME_HTML = r"""
 
   function draw(ts){
     ctx.clearRect(0, 0, size, size);
+
+    // progresso (0..1) entre o passo anterior e o próximo, usado para animar
+    const al = state === "playing" ? Math.min(1, Math.max(0, acc / interval)) : 1;
 
     // chão xadrez
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
@@ -392,21 +400,43 @@ GAME_HTML = r"""
       ctx.fillText(fruit.emoji, cx, cy + cell * 0.04);
     }
 
+    // fruta recém-comida encolhe enquanto a cabeça (suavizada) chega nela
+    if (ghost) {
+      if (al < 0.75) {
+        const gs = 1 - al / 0.75;
+        ctx.font = Math.floor(cell * 0.78 * gs) + 'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillStyle = "#fff";
+        ctx.fillText(ghost.emoji, (ghost.x + 0.5) * cell, (ghost.y + 0.5) * cell + cell * 0.04);
+      } else ghost = null;
+    }
+
     // cobrinha
     const col = CFG.cores[colorIdx];
     ctx.lineCap = "round"; ctx.lineJoin = "round";
-    if (snake.length > 1) {
+    // pontos do corpo no centro das casas; cabeça e cauda deslizam entre os passos
+    const cen = s => ({x: (s.x + 0.5) * cell, y: (s.y + 0.5) * cell});
+    const pts = snake.map(cen);
+    if (pts.length > 1) {
+      pts[0] = {x: pts[1].x + (pts[0].x - pts[1].x) * al, y: pts[1].y + (pts[0].y - pts[1].y) * al};
+      if (tailMoved && prevTail) {
+        const e = pts[pts.length - 1], o = cen(prevTail);
+        pts.push({x: e.x + (o.x - e.x) * (1 - al), y: e.y + (o.y - e.y) * (1 - al)});
+      }
+      // caminho com curvas suaves nas esquinas
       ctx.beginPath();
-      snake.forEach((s, i) => {
-        const px = (s.x + 0.5) * cell, py = (s.y + 0.5) * cell;
-        if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
-      });
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i].x + pts[i + 1].x) / 2, my = (pts[i].y + pts[i + 1].y) / 2;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+      }
+      const lp = pts[pts.length - 1];
+      ctx.lineTo(lp.x, lp.y);
       ctx.strokeStyle = col.main; ctx.lineWidth = cell * 0.72; ctx.stroke();
       ctx.globalAlpha = 0.35; ctx.strokeStyle = col.light; ctx.lineWidth = cell * 0.28; ctx.stroke();
       ctx.globalAlpha = 1;
     }
-    const h = snake[0];
-    const hx = (h.x + 0.5) * cell, hy = (h.y + 0.5) * cell;
+    const hx = pts[0].x, hy = pts[0].y;
     ctx.fillStyle = col.main;
     ctx.beginPath(); ctx.arc(hx, hy, cell * 0.42, 0, Math.PI * 2); ctx.fill();
     // olhos
